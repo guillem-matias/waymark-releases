@@ -40,7 +40,7 @@ writes:
 | Path                     | What it is                                                                         |
 |--------------------------|------------------------------------------------------------------------------------|
 | `~/.local/bin/waymark`   | The `waymark` command: it runs the installed jar with the Java the installer found |
-| `~/.local/lib/waymark/`  | The installed jar, and the previous one for agent sessions still running it        |
+| `~/.local/lib/waymark/`  | The installed jar, the previous one for running sessions, and the cached SQLite native library |
 
 It edits no shell file. When `~/.local/bin` isn't on your PATH, it prints the line to add:
 
@@ -67,12 +67,11 @@ Run `waymark install` from the SAP Commerce project's **git root**, once per age
 ```mermaid
 flowchart LR
     A["waymark install<br/>in the git root"] --> B["Reports the storefront<br/>and the Node it lints with"]
-    B --> C["Asks about hooks"]
-    C --> D["Previews changes,<br/>you confirm"]
+    B --> D["Previews changes,<br/>you confirm"]
     D --> E["Restart the agent"]
 ```
 
-Install shows what it will write, asks whether to add the [hooks](#hooks), and changes nothing until you confirm.
+Install shows what it will write, [hooks](#hooks) included, and changes nothing until you confirm.
 The project's entries run the `waymark` command by its full path, so the project keeps no copy of Waymark and one
 upgrade moves every project.
 
@@ -88,21 +87,34 @@ names another Node.
 1. From the git root: `waymark install`
 2. Restart Claude Code. `/mcp` shows `waymark` as connected, and `/waymark` is available.
 
-Install writes `.mcp.json` (the tool server), `.claude/skills/waymark/` (the skill) and, with hooks, entries in
-`.claude/settings.json`.
+Install writes `.mcp.json` (the tool server), `.claude/skills/waymark/` (the skill), Waymark's hooks in
+`.claude/settings.json`, and one named agent per reviewer role in `.claude/agents/` (`waymark-reviewer.md`,
+`waymark-fix-checker.md`, `waymark-output-checker.md`, `waymark-change-reviewer.md`), which a Rigorous review runs
+under. Each denies its reviewer the Waymark tools that act on your task and every judgment tool but its own.
+
+The skill folder holds five files: `SKILL.md`, `tasks.md`, `memory.md`, `atlas.md` and `platform-code.md`. The
+workflows, steps and architecture guides stay inside Waymark and reach the agent through its tools, so the agent can't
+open or search a copy it wasn't sent. Installing over an earlier Waymark removes the workflow, step, guide and source
+files that install placed in the folder.
 
 ### Codex
 
 1. From the git root: `waymark install --agent codex`
 2. Restart Codex and **trust the project**, so Codex loads its local configuration.
 3. Run `/mcp`: `waymark` shows as connected, and `$waymark` is available.
-4. With hooks, open `/hooks` and approve Waymark's hooks. Codex runs no hook until you do, and asks again whenever
-   their definitions change after an upgrade.
+4. Open `/hooks` and approve Waymark's hooks. Codex runs no hook until you do, and asks again whenever their
+   definitions change after an upgrade. Approve all of them: Waymark can't see which hooks Codex holds back. It
+   notices only an unapproved session-start hook, because the session then has no token and Waymark's tools refuse
+   each call, naming `waymark install` and `/hooks`. An unapproved guard or helper goes unnoticed: its check simply
+   doesn't run, and `doctor` can't tell either.
 
-Install writes `.codex/config.toml`, `.agents/skills/waymark/` and, with hooks, `.codex/hooks.json`. It turns on
-Codex's native subagents for this project only, because Rigorous work needs a separate reviewing agent. It keeps your
-model, reasoning, permission and concurrency choices, your other configuration and instructions, and your machine-wide
-settings. Managed settings can still restrict tools or subagents: install and `doctor` can confirm what was written,
+Install writes `.codex/config.toml`, `.agents/skills/waymark/` (the same five skill files as for Claude Code),
+`.codex/hooks.json`, and one named agent per reviewer role in `.codex/agents/`. It turns on Codex's native subagents for this project only, as `features.multi_agent_v2`
+(never the deprecated `features.multi_agent`), because Rigorous work needs a separate reviewing agent that starts
+fresh. Install sets `mcp_servers.waymark.tools.judge_output.approval_mode = "approve"` so a spawned reviewer can
+submit its judgment in headless runs. Other tools keep their existing approval settings. Install keeps your model,
+reasoning and concurrency choices, other configuration and instructions, and machine-wide settings.
+Managed settings can still restrict tools or subagents: install and `doctor` can confirm what was written,
 not what Codex lets run, so `/mcp` and `/hooks` are the final word.
 
 ### Both agents in one project
@@ -118,26 +130,54 @@ Codex reads `AGENTS.md` without following `@` imports, so an `AGENTS.md` holding
 
 ### Hooks
 
-Hooks are optional. Waymark works at three **rigor levels**, Light, Standard and Rigorous, which the agent picks from
-your request. With hooks:
+Install always sets up Waymark's hooks: they are what make its checks hold. Waymark works at three **rigor levels**,
+Light, Standard and Rigorous, which the agent picks from your request. The hooks:
 
 - The agent is reminded of Waymark at each session start, and given the token that tells its session's work apart
-  from other sessions' in the same working copy.
-- At Standard and Rigorous, each step's output is checked against what the step asks for before you see it (the
-  **Done-when check**). The check runs in Waymark's `present` tool: a hook before each `present` call hands it the
-  session log. Any other reply, such as an answer to a side question, ends the turn as written; a step moves on only
-  from an output `present` passed.
-- After each file read or shell command, a Light question that has read past one spot is told to raise its level
-  before it answers.
-- At Rigorous, until you approve a design, the agent's file-editing tools are refused on project files; the task's
-  own work folder stays open. Moving the work on catches shell edits with or without hooks.
+  from other sessions' in the same working copy. After a compaction it is told to get its current step again from
+  `guide`.
+- At Standard and Rigorous, each deliverable is checked against what the step asks for before you see it (the
+  **Done-when check**), through the step's own present tool (`present_design`, `present_review`, `present_feedback`,
+  `present_plan`, `present_packages`, `present_checklist`) or `review_change`. A step moves on only from a checked
+  deliverable.
+- After each file read, write, search, patch or shell command, the after-tool hook records the files opened on the task,
+  and a Light question that has read past one spot is told to raise its level before it answers.
+- Each message you send is kept, its time and words, as the one your approvals, waivers and skipped reviewers rest on.
+  A turn the client starts on its own, such as a helper reporting back, is not yours and isn't kept. Without this hook,
+  they are refused with a line naming it; in Codex, approve it in `/hooks`.
+- At every level, the agent's file-editing tools are refused on project files while the work is at a step that changes
+  none, such as investigation or design; the refusal names the step and tells the agent to move on with `guide`. At
+  Rigorous, until you approve a design, they stay refused, and moving the work on catches shell edits too. The work's
+  own folder stays open throughout.
+- A separate agent the main agent starts, a helper or a reviewer, can't act on your task: its `save`, present tools,
+  `review_change`, `second_opinion`, `check`, `memory_capture`, `memory_update` and `guide` without `fresh` are refused.
+  It keeps Atlas where installed, `guide` with `fresh`, `memory_recall` and `memory_inspect`.
+- A reviewer submits its judgment through `judge_output` or `judge_change` while it runs. Only the reviewer of the role
+  its review pack names may submit it: the main agent, a helper or another reviewer is refused, with a line naming who
+  judges it. At Standard the main agent submits its own self-check through `judge_output`, and only it may: a separate
+  agent is refused.
+- A Waymark reviewer that ends without submitting its judgment is sent back once to submit it; if it ends again, its
+  review counts as failed, and the agent tries one new reviewer before asking you.
 
-Without hooks, install starts the server as `serve --isolated`: each server serves one conversation, with no token.
-Guidance and the code checks work on request, but a tracked Standard or Rigorous step can't move on until its output
-has been checked another way.
+When a hook, a skill file or a reviewer role is missing or differs from what the running Waymark installs, Waymark's
+tools answer one line naming `waymark install` and do no work. In Codex, a session whose session-start hook waits for
+your approval gets the same kind of refusal, through its missing token; other hooks waiting for approval go unnoticed
+(see Codex above).
+
+The edit guard and the separate agents' guard (before-edit and before-tool) are **guards**: when one fails, as with no
+Java or saved tasks that can't be read, it refuses the call with one line naming what failed and the fix. The other
+hooks are helpers: when one fails it stays quiet, and `doctor` names it. A Waymark bug can stop an edit this way; you
+can always tell the agent to go on "without Waymark".
+
+When Waymark's tools are unavailable, or answer that Waymark can't work here (a line naming `waymark install` or
+`waymark doctor`), the agent says so in one line, naming `waymark doctor`, and waits for you. Any other refusal, such
+as a missing level, ends with the next call to make, and the agent makes it. Claude
+Code's plan mode refuses Waymark's tools, so there the agent offers to leave plan mode or to go on "without Waymark".
+Codex's plan mode refuses no tool, so Waymark runs inside it.
 
 In Codex, the hooks need your approval in `/hooks`. At Rigorous, an output is judged by a fresh native Codex subagent;
-a review that is pending, failed or unreadable doesn't count as a pass.
+a review that is pending or failed doesn't count as a pass. Codex can't hide a tool from a reviewer role, so the
+before-tool hook alone keeps each reviewer to its own judgment tool there.
 
 ## Configure
 
@@ -169,9 +209,9 @@ risk-signals:
    `waymark` command last, so a failed upgrade leaves the previous one working, and keeps the previous jar for agent
    sessions still running it.
 2. Restart your agents.
-3. When a project's skill files or hooks differ from what the new Waymark installs, Waymark says so at the next
-   session start (with hooks), in the first guidance reply after the agent starts (not in a helper agent's reply)
-   and in `doctor`, naming `waymark install` (or `waymark install --agent codex`).
+3. When a project's skill files or hooks are missing or differ from what the new Waymark installs, Waymark says so at
+   the next session start and in `doctor`, and its tools answer that line in place of any work, naming
+   `waymark install` (or `waymark install --agent codex`).
    Run it in that project's git root, then restart the agent. In Codex, approve any changed hooks in `/hooks`.
 
 A project set up by a release before v0.4.0 keeps its own copy of Waymark under `.waymark/runtime/`: run
@@ -190,7 +230,7 @@ waymark uninstall --agent codex    # Codex
 
 It removes only what Waymark wrote for that integration and keeps the other integration, your saved tasks under
 `.waymark/` and Waymark's memory of past work under `.git/waymark/memory/`. Removing Codex also restores Codex's
-previous subagent setting. Restart the agent afterwards.
+previous subagent setting and any previous approval setting for `judge_output`. Restart the agent afterwards.
 
 ### From the machine
 
@@ -225,7 +265,10 @@ whether the project is trusted or the hooks approved: `/mcp` and `/hooks` in Cod
 | `waymark` missing or failed in `/mcp`                           | The agent wasn't restarted, or (Codex) the project isn't trusted | Restart the agent; in Codex, trust the project. Then run `doctor`               |
 | "This folder is not inside a git repository" / "Run from the project's git root" | Install run outside the project's git root | `cd` to the folder it names and rerun                                          |
 | "There is no waymark command at …"                              | The `waymark` command was moved or deleted                  | Rerun the install command, then rerun                                                |
-| "Ask the developer to run `waymark install` … this project's Waymark skill files or hooks differ from what the running Waymark installs" | Waymark was upgraded since this project's install | Run the `waymark install` it names, then restart the agent             |
+| "Ask the developer to run `waymark install` … this project's Waymark skill files or hooks are missing or differ from what the running Waymark installs" | Waymark was upgraded since this project's install, or its hooks were removed | Run the `waymark install` it names, then restart the agent |
+| "Send conversation … Waymark's hooks are missing or not yet approved"   | The session started without Waymark's session-start hook   | Run `waymark install`; in Codex, approve the hooks in `/hooks`. Then start a new session |
+| A refused edit or tool call: "Waymark's … hook" failed, or "could not start" | A guard failed, so it refused rather than let the action through | Do what the line says, such as `waymark doctor`; or tell the agent to go on "without Waymark" |
+| `doctor`: "Hook session-start: …" (or another helper hook)      | A helper hook failed and stayed quiet                       | Do what the line says; it clears the next time the hook runs cleanly                 |
 | "Waymark cannot check this project's skill files and hooks against the running Waymark" | A file Waymark wrote in the project can't be read | Run the `waymark doctor` it names and do what it says                 |
 | `doctor`: "changed by hand since Waymark wrote it"              | An owned entry was edited, so Waymark won't overwrite it    | Undo the edit or delete the entry, then rerun `waymark install`                      |
 | `doctor`: "runs …, which no longer exists"                      | The command or Java the entry points at was moved or removed | Rerun `waymark install`                                                             |
@@ -233,8 +276,8 @@ whether the project is trusted or the hooks approved: `/mcp` and `/hooks` in Cod
 | `doctor`: "lists a storefront app but no Node is saved"          | The storefront was added after install                      | Rerun `waymark install`                                                              |
 | Code check: storefront files Not checked                        | ESLint couldn't run (no `node_modules`, no Node, a missing plugin) | The fix it names, such as `npm ci` in the app folder                          |
 | "Warning: git does not ignore …"                                 | A configuration file holds this machine's paths            | Add it to `.gitignore`; never commit it                                              |
-| Codex: tools work but `present` checks no step output           | Hooks not approved                                          | Open `/hooks` and approve Waymark's hooks                                            |
-| "Waymark's tools are unavailable, so I'm following its guidance files directly and nothing I write is checked" | The tool server isn't reachable | The agent runs the same steps and stops, without the code checks, saved tasks or any check of its replies; fix the server with `doctor` |
+| The agent says Waymark's tools are unavailable and waits        | The tool server isn't reachable, or Waymark can't work here | Run `waymark doctor` and do what it says, then restart the agent                     |
+| Claude Code: the agent offers to leave plan mode                | Plan mode refuses Waymark's tools                           | Leave plan mode, or tell the agent to go on "without Waymark"                        |
 
 A cancelled install writes nothing, and a failed one rolls back what it wrote, so rerunning `waymark install` is always
 safe.
